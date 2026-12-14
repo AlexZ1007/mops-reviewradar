@@ -48,6 +48,10 @@ def describe(n: dict) -> str:
             return f"{who} accepted your invitation to {project}"
         case "invitation.declined":
             return f"{who} declined your invitation to {project}"
+        case "analysis.completed":
+            return f"Sentiment analysis finished in {project} · {p.get('processed_items', 0)} reviews, {p.get('failed_items', 0)} failed"
+        case "analysis.failed":
+            return f"Sentiment analysis failed in {project} · {escape(p.get('error_message') or 'unknown error')}"
     return f"{escape(n['type'])} · {project}"
 
 

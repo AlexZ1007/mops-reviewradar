@@ -91,6 +91,14 @@ h3 {{ font-size: 1.15rem !important; padding: 0 !important; }}
 .rr-role {{ color: var(--graphite); font-size: .9rem; white-space: nowrap; }}
 .rr-role.owner {{ color: var(--ink); font-weight: 600; }}
 
+/* Sentiment and job status labels: text always says the state, color only supports it. */
+.rr-badge {{ display: inline-block; padding: 0 .55rem; border-radius: 999px; font-size: .8rem; font-weight: 600; line-height: 1.5;
+  background: var(--tint); color: var(--graphite); border: 1px solid var(--rule); white-space: nowrap; }}
+.rr-badge.positive {{ background: #e6f1ea; color: #1f5a35; border-color: #cfe3d6; }}
+.rr-badge.negative {{ background: var(--pencil-wash); color: var(--pencil); border-color: #efc9cf; }}
+.rr-badge.failed {{ background: var(--pencil-wash); color: var(--pencil); border-color: #efc9cf; }}
+.rr-badge.completed {{ background: #e6f1ea; color: #1f5a35; border-color: #cfe3d6; }}
+
 /* Project names are the link: serif, no button chrome. */
 [class*="st-key-rr-open"] button {{ padding: 0 !important; min-height: 0 !important; justify-content: flex-start; }}
 [class*="st-key-rr-open"] button p {{ font-family: var(--serif); font-size: 1.15rem; font-weight: 600; color: var(--ink); text-align: left; }}
@@ -202,6 +210,12 @@ def head(title: str, meta: str = "") -> None:
 
 def section(text: str) -> None:
     st.html(f"<div class='rr-section'>{escape(text)}</div>")
+
+
+def badge(text: str, kind: str, title: str = "") -> str:
+    """A small status pill (kind: positive, neutral, negative, queued, running, completed, failed)."""
+    tip = f" title='{escape(title, quote=True)}'" if title else ""
+    return f"<span class='rr-badge {escape(kind)}'{tip}>{escape(text)}</span>"
 
 
 def role_text(role: str | None) -> str:

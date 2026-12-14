@@ -5,7 +5,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.auth.dependencies import ProjectContext
-from app.models import AuditLog, Category, Review, ReviewSource
+from app.models import AuditLog, Category, Review, ReviewSentiment, ReviewSource, SentimentLabel
 from app.reviews.hashing import content_hash
 from app.schemas import ReviewCreate
 
@@ -30,9 +30,15 @@ def is_duplicate(db: Session, project_id: int, digest: str) -> bool:
     return db.scalar(select(Review.id).where(Review.project_id == project_id, Review.content_hash == digest)) is not None
 
 
-def list_reviews(db: Session, ctx: ProjectContext, limit: int = 50, offset: int = 0) -> list[Review]:
-    """Newest first. Minimal on purpose: searching and filtering belong to the review-list story."""
+def list_reviews(
+    db: Session, ctx: ProjectContext, limit: int = 50, offset: int = 0, sentiment: SentimentLabel | None = None
+) -> list[Review]:
+    """Newest first. `sentiment` keeps the reviews whose final label is that one. Other filters belong to the review-list story."""
     stmt = select(Review).where(Review.project_id == ctx.project.id).order_by(Review.id.desc())
+    if sentiment is not None:
+        stmt = stmt.join(ReviewSentiment, ReviewSentiment.review_id == Review.id).where(
+            ReviewSentiment.final_label == sentiment
+        )
     return list(db.scalars(stmt.limit(limit).offset(offset)))
 
 

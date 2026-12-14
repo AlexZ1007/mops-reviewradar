@@ -14,6 +14,7 @@ from sqlalchemy import (
     CheckConstraint,
     DateTime,
     Enum,
+    Float,
     ForeignKey,
     Integer,
     SmallInteger,
@@ -222,3 +223,69 @@ class Review(Base):
     content_hash: Mapped[str] = mapped_column(String(64))  # sha256 of normalized content
     reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    sentiment: Mapped["ReviewSentiment | None"] = relationship(lazy="selectin", uselist=False)
+
+
+class JobStatus(str, enum.Enum):
+    queued = "queued"
+    running = "running"
+    completed = "completed"
+    failed = "failed"
+
+
+class JobType(str, enum.Enum):
+    sentiment = "sentiment"
+    embedding = "embedding"
+    grouping = "grouping"
+
+
+class SentimentLabel(str, enum.Enum):
+    positive = "positive"
+    neutral = "neutral"
+    negative = "negative"
+
+
+class AnalysisJob(Base):
+    """One run of an analysis over a project's reviews (story #12)."""
+
+    __tablename__ = "analysis_jobs"
+    # The partial unique index ux_analysis_jobs_active (one queued/running job per project and
+    # type) exists only in the SQL migration; the service checks for an active job itself.
+
+    id: Mapped[int] = mapped_column(BigId, primary_key=True, autoincrement=True)
+    project_id: Mapped[int] = mapped_column(BigId, ForeignKey("projects.id", ondelete="CASCADE"))
+    started_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("profiles.id", ondelete="SET NULL"))
+    type: Mapped[JobType] = mapped_column(Enum(JobType, name="job_type", create_type=False))
+    status: Mapped[JobStatus] = mapped_column(
+        Enum(JobStatus, name="job_status", create_type=False), default=JobStatus.queued
+    )
+    model_name: Mapped[str] = mapped_column(String(200))
+    total_items: Mapped[int] = mapped_column(Integer, default=0)
+    processed_items: Mapped[int] = mapped_column(Integer, default=0)
+    failed_items: Mapped[int] = mapped_column(Integer, default=0)
+    error_message: Mapped[str | None] = mapped_column(Text)
+    retry_of: Mapped[int | None] = mapped_column(BigId, ForeignKey("analysis_jobs.id", ondelete="SET NULL"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class ReviewSentiment(Base):
+    """The current sentiment of a review. `predicted_label` is the model's, `final_label` what counts (NFR05)."""
+
+    __tablename__ = "review_sentiments"
+    __table_args__ = (CheckConstraint("confidence BETWEEN 0 AND 1", name="ck_review_sentiments_confidence"),)
+
+    review_id: Mapped[int] = mapped_column(BigId, ForeignKey("reviews.id", ondelete="CASCADE"), primary_key=True)
+    job_id: Mapped[int | None] = mapped_column(BigId, ForeignKey("analysis_jobs.id", ondelete="SET NULL"))
+    predicted_label: Mapped[SentimentLabel] = mapped_column(
+        Enum(SentimentLabel, name="sentiment_label", create_type=False)
+    )
+    confidence: Mapped[float] = mapped_column(Float)
+    final_label: Mapped[SentimentLabel] = mapped_column(
+        Enum(SentimentLabel, name="sentiment_label", create_type=False)
+    )
+    is_corrected: Mapped[bool] = mapped_column(Boolean, default=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
