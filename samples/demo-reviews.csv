@@ -1,0 +1,11 @@
+content,rating,author,date,external_id
+"Great app, very easy to use!",5,Maria Popescu,2026-11-01,r-1
+Setup took two minutes. Love it.,5,Andrei Ionescu,2026-11-02,r-2
+Crashes every time I upload a photo.,1,Elena Dumitru,2026-10-28,r-3
+Sync got slow after the last update.,2,Ion Marinescu,2026-11-03,r-4
+"Does what it says, nothing more.",3,Ana Georgescu,2026-11-04,r-5
+"Notifications arrive twice, and I can't turn them off.",2,Mihai Stan,2026-11-05,r-6
+Dark mode looks clean and the search is fast.,4,Ioana Radu,2026-11-06,r-7
+Login fails on the second device until I reset the password.,1,Vlad Petrescu,2026-10-30,r-8
+"Export to CSV works, but the file is missing the date column.",3,Carmen Nistor,2026-11-08,r-9
+"Foarte bună, mulțumesc! Recomand.",5,Sorin Matei,2026-11-09,r-10

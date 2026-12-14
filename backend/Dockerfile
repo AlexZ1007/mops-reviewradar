@@ -9,7 +9,9 @@ ENV UV_COMPILE_BYTECODE=1 \
 WORKDIR /app
 
 COPY pyproject.toml uv.lock ./
-RUN uv sync --frozen --no-dev
+# Build with --build-arg WITH_ML=1 to include the Hugging Face sentiment model (large image).
+ARG WITH_ML=0
+RUN if [ "$WITH_ML" = "1" ]; then uv sync --frozen --no-dev --group ml; else uv sync --frozen --no-dev; fi
 
 COPY app ./app
 

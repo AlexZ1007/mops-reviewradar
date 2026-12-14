@@ -1,5 +1,6 @@
 import time
 import uuid
+from contextlib import nullcontext
 from types import SimpleNamespace
 
 import jwt
@@ -12,7 +13,7 @@ from sqlalchemy.pool import StaticPool
 
 from app.auth.dependencies import get_token_verifier
 from app.auth.jwt import TokenVerifier
-from app.db import Base, get_db
+from app.db import Base, get_db, get_session_factory
 from app.main import app
 from app.models import Profile
 
@@ -63,6 +64,8 @@ def db():
 @pytest.fixture
 def client(db, verifier):
     app.dependency_overrides[get_db] = lambda: db
+    # Background jobs and the startup hook use the test session; nullcontext keeps it open afterwards.
+    app.dependency_overrides[get_session_factory] = lambda: (lambda: nullcontext(db))
     app.dependency_overrides[get_token_verifier] = lambda: verifier
     with TestClient(app) as c:
         yield c

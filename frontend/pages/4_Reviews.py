@@ -8,7 +8,11 @@ import api_client
 import ui
 
 WRITERS = ("owner", "analyst")  # same roles as the API's `reviews.write` permission
+ANALYZERS = ("owner", "analyst")  # same roles as the API's `analysis.run` permission
 LATEST = 50
+SENTIMENTS = [None, "positive", "neutral", "negative"]
+ACTIVE_JOB = ("queued", "running")
+JOB_LABELS = {"queued": "Queued", "running": "Running", "completed": "Completed", "failed": "Failed"}
 RATINGS = [None, 5, 4, 3, 2, 1]
 EXAMPLE_CSV = 'content,rating,author,date,external_id\n"Great app, very easy to use!",5,Maria,2026-11-01,r-1\n'
 
@@ -24,7 +28,11 @@ if project_id is None:
 
 try:
     project = api_client.get(f"/projects/{project_id}")
-    reviews = api_client.get(f"/projects/{project_id}/reviews?limit={LATEST}")
+    sentiment_filter = st.session_state.get("sentiment_filter")
+    reviews = api_client.get(
+        f"/projects/{project_id}/reviews?limit={LATEST}" + (f"&sentiment={sentiment_filter}" if sentiment_filter else "")
+    )
+    jobs = api_client.get(f"/projects/{project_id}/analyses?limit=10")
     imports = api_client.get(f"/projects/{project_id}/imports")
     categories = api_client.get(f"/projects/{project_id}/categories")
 except api_client.ApiError as e:
@@ -34,6 +42,7 @@ except api_client.ApiError as e:
 
 archived = project["archived_at"] is not None
 can_write = project["my_role"] in WRITERS and not archived
+can_analyze = project["my_role"] in ANALYZERS and not archived
 category_names = {c["id"]: c["name"] for c in categories}
 
 # Clear the "Add review" form after a review was added (widget values can only be set before they are drawn).
@@ -47,6 +56,71 @@ if st.session_state.pop("reset_review_form", False):
 
 def rating_text(rating: int) -> str:
     return "★" * rating + "☆" * (5 - rating)
+
+
+def sentiment_badge(sentiment: dict | None) -> str:
+    if sentiment is None:
+        return "<span class='rr-muted' title='Not analyzed yet'>—</span>"
+    label = sentiment["label"]
+    tip = f"{int(round(sentiment['confidence'] * 100))}% confident"
+    if sentiment["is_corrected"]:
+        tip += f" · corrected from {sentiment['predicted_label']}"
+    return ui.badge(label.title(), label, tip)
+
+
+def job_summary(job: dict) -> str:
+    parts = [f"{job['processed_items']} / {job['total_items']} reviews"]
+    if job["failed_items"]:
+        parts.append(f"<b style='color:var(--pencil)'>{job['failed_items']}</b> could not be classified")
+    parts.append(f"model {escape(job['model_name'])}")
+    parts.append(ui.ago(job["created_at"]))
+    return " · ".join(parts)
+
+
+def start_analysis(reanalyze: bool) -> None:
+    try:
+        api_client.post(f"/projects/{project_id}/analyses", {"type": "sentiment", "reanalyze": reanalyze})
+    except api_client.ApiError as e:
+        st.session_state.analysis_error = e.detail  # e.g. "No reviews to analyze"
+    else:
+        st.session_state.analysis_error = None
+
+
+def analysis_panel() -> None:
+    """Latest job with progress; while it runs this block refreshes itself every 2 seconds."""
+    try:
+        recent = api_client.get(f"/projects/{project_id}/analyses?limit=1")
+    except api_client.ApiError as e:
+        st.error(e.detail)
+        return
+    latest = recent[0] if recent else None
+    active = latest is not None and latest["status"] in ACTIVE_JOB
+    if st.session_state.get("analysis_was_active") and not active:
+        st.session_state.analysis_was_active = False
+        st.rerun()  # the job just finished: reload the page so the review labels show up
+    st.session_state.analysis_was_active = active
+
+    st.html("<div class='rr-title'>Sentiment analysis</div>")
+    if latest is None:
+        st.html("<div class='rr-sub'>Not run yet. Reviews are classified as positive, neutral or negative.</div>")
+    else:
+        st.html(
+            f"<div class='rr-sub'>{ui.badge(JOB_LABELS[latest['status']], latest['status'])} "
+            f"{job_summary(latest)}</div>"
+        )
+        if active:
+            total = max(latest["total_items"], 1)
+            st.progress(min(latest["processed_items"] / total, 1.0), text=f"{latest['processed_items']} of {latest['total_items']}")
+        if latest["status"] == "failed" and latest["error_message"]:
+            st.error(latest["error_message"])
+    if can_analyze:
+        again = st.checkbox("Re-analyze all reviews", key="reanalyze", disabled=active,
+                            help="Also classify reviews that already have a label. Corrected labels are kept.")
+        if st.button("Run sentiment analysis", type="primary", icon=":material/play_arrow:", disabled=active):
+            start_analysis(again)
+            st.rerun()
+    if error := st.session_state.pop("analysis_error", None):  # shown once, then cleared
+        st.warning(error)
 
 
 def problems_table(errors: list[dict]) -> None:
@@ -174,7 +248,7 @@ if last:
         st.caption("The valid rows were imported. Fix the others and upload the file again: reviews already in the project are skipped.")
 
 # Tabs ----------------------------------------------------------------------------------------
-tab_names = (["Import CSV"] if can_write else []) + ["Latest reviews", "History"]
+tab_names = (["Import CSV"] if can_write else []) + ["Latest reviews", "Analyses", "History"]
 tabs = dict(zip(tab_names, st.tabs(tab_names)))
 
 if can_write:
@@ -200,9 +274,20 @@ if can_write:
                 st.rerun()
 
 with tabs["Latest reviews"]:
+    with st.container(key="rr-row-analysis"):
+        running = bool(jobs) and jobs[0]["status"] in ACTIVE_JOB
+        st.fragment(analysis_panel, run_every=2 if running else None)()
+    st.selectbox(
+        "Sentiment", SENTIMENTS, key="sentiment_filter", width=240,
+        format_func=lambda v: "All sentiments" if v is None else v.title(), label_visibility="collapsed",
+    )
     if not reviews:
-        hint = "Use <b>Add review</b> or import a CSV file." if can_write else "Nothing has been added yet."
-        st.html(f"<div class='rr-empty'><div class='rr-title'>No reviews yet</div><div class='rr-sub'>{hint}</div></div>")
+        if sentiment_filter:
+            st.html(f"<div class='rr-empty'><div class='rr-title'>No {sentiment_filter} reviews</div>"
+                    "<div class='rr-sub'>Run the analysis, or pick another sentiment.</div></div>")
+        else:
+            hint = "Use <b>Add review</b> or import a CSV file." if can_write else "Nothing has been added yet."
+            st.html(f"<div class='rr-empty'><div class='rr-title'>No reviews yet</div><div class='rr-sub'>{hint}</div></div>")
     for r in reviews:
         details = []
         if r["rating"]:
@@ -216,12 +301,25 @@ with tabs["Latest reviews"]:
         details.append("From a CSV file" if r["source"] == "csv" else "Added by hand")
         with st.container(key=f"rr-row-r-{r['id']}"):
             st.html(
+                f"<div style='float:right;margin-left:1rem'>{sentiment_badge(r['sentiment'])}</div>"
                 "<div class='rr-line' style='display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;"
                 f"overflow:hidden;white-space:pre-wrap'>{escape(r['content'])}</div>"
                 f"<div class='rr-sub'>{' · '.join(details)}</div>"
             )
     if len(reviews) == LATEST:
         st.caption(f"Showing the latest {LATEST} reviews.")
+
+with tabs["Analyses"]:
+    if not jobs:
+        st.html("<div class='rr-empty'><div class='rr-title'>No analyses yet</div>"
+                "<div class='rr-sub'>The last 10 runs are listed here.</div></div>")
+    for j in jobs:
+        with st.container(key=f"rr-row-j-{j['id']}"):
+            st.html(
+                f"<div class='rr-line'>{ui.badge(JOB_LABELS[j['status']], j['status'])} <b>Sentiment</b></div>"
+                f"<div class='rr-sub'>{job_summary(j)}</div>"
+                + (f"<div class='rr-sub' style='color:var(--pencil)'>{escape(j['error_message'])}</div>" if j["error_message"] else "")
+            )
 
 with tabs["History"]:
     if not imports:

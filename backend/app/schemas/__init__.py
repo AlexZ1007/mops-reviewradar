@@ -1,9 +1,9 @@
 import uuid
 from datetime import datetime
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from app.models import ImportStatus, InvitationStatus, ProjectRole, ReviewSource
+from app.models import ImportStatus, InvitationStatus, JobStatus, JobType, ProjectRole, ReviewSentiment, ReviewSource, SentimentLabel
 
 
 class ProfileOut(BaseModel):
@@ -189,6 +189,27 @@ class ReviewCreate(BaseModel):
     _author = field_validator("author")(_blank_to_none)
 
 
+class SentimentOut(BaseModel):
+    """`label` is the final label (the model's, unless a person corrected it); `predicted_label` is always the model's."""
+
+    label: SentimentLabel
+    predicted_label: SentimentLabel
+    confidence: float
+    is_corrected: bool
+
+    @model_validator(mode="before")
+    @classmethod
+    def _from_row(cls, value):
+        if isinstance(value, ReviewSentiment):  # the ORM row names the final label `final_label`
+            return {
+                "label": value.final_label,
+                "predicted_label": value.predicted_label,
+                "confidence": value.confidence,
+                "is_corrected": value.is_corrected,
+            }
+        return value
+
+
 class ReviewOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -204,6 +225,7 @@ class ReviewOut(BaseModel):
     content: str
     reviewed_at: datetime | None
     created_at: datetime
+    sentiment: SentimentOut | None = None
 
 
 class ImportErrorOut(BaseModel):
@@ -243,3 +265,29 @@ class ImportDuplicateOut(BaseModel):
 class ImportDetailOut(ImportOut):
     errors: list[ImportErrorOut]
     duplicates: list[ImportDuplicateOut] = []
+
+
+# Analysis jobs and sentiment (stories #12 and #13) ---------------------------------------
+
+class AnalysisStart(BaseModel):
+    type: JobType = JobType.sentiment
+    reanalyze: bool = False  # also process reviews that already have a sentiment
+
+
+class AnalysisJobOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    project_id: int
+    started_by: uuid.UUID | None
+    type: JobType
+    status: JobStatus
+    model_name: str
+    total_items: int
+    processed_items: int
+    failed_items: int
+    error_message: str | None
+    retry_of: int | None
+    created_at: datetime
+    started_at: datetime | None
+    finished_at: datetime | None

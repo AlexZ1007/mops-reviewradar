@@ -242,6 +242,10 @@ CREATE TABLE analysis_jobs (
 
 CREATE INDEX ix_analysis_jobs_project ON analysis_jobs (project_id, created_at DESC);
 
+-- At most one active job per project and type (the API checks too and answers 409).
+CREATE UNIQUE INDEX ux_analysis_jobs_active ON analysis_jobs (project_id, type)
+    WHERE status IN ('queued', 'running');
+
 -- One current sentiment per review; corrections overwrite and are logged.
 CREATE TABLE review_sentiments (
     review_id       BIGINT          PRIMARY KEY REFERENCES reviews(id) ON DELETE CASCADE,
