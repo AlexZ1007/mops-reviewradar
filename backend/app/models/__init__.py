@@ -289,3 +289,17 @@ class ReviewSentiment(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )
+
+
+class SentimentCorrection(Base):
+    """One person changing the label of one review. The newest change is also in `review_sentiments.final_label`."""
+
+    __tablename__ = "sentiment_corrections"
+
+    id: Mapped[int] = mapped_column(BigId, primary_key=True, autoincrement=True)
+    review_id: Mapped[int] = mapped_column(BigId, ForeignKey("reviews.id", ondelete="CASCADE"))
+    corrected_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("profiles.id", ondelete="SET NULL"))
+    old_label: Mapped[SentimentLabel] = mapped_column(Enum(SentimentLabel, name="sentiment_label", create_type=False))
+    new_label: Mapped[SentimentLabel] = mapped_column(Enum(SentimentLabel, name="sentiment_label", create_type=False))
+    reason: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

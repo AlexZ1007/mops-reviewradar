@@ -228,6 +228,15 @@ class ReviewOut(BaseModel):
     sentiment: SentimentOut | None = None
 
 
+class SentimentCorrect(BaseModel):
+    """A person's label for a review, with an optional note on why the model was wrong."""
+
+    label: SentimentLabel
+    reason: str | None = Field(default=None, max_length=500)
+
+    _reason = field_validator("reason")(_blank_to_none)
+
+
 class ImportErrorOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
