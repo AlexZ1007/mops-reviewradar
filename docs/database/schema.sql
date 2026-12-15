@@ -284,7 +284,7 @@ CREATE TABLE review_group_members (
 );
 
 -- ---------------------------------------------------------------------------
--- Issues (FR13, FR14)
+-- Issues (FR13, FR14). Implemented in 20261217000000_issues.sql without group_id, which comes with review_groups (#15).
 -- ---------------------------------------------------------------------------
 CREATE TABLE issues (
     id              BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
