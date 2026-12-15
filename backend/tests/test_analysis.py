@@ -2,7 +2,7 @@
 from contextlib import nullcontext
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from app.analysis import service as analysis_service
 from app.analysis.classifiers import ClassifierLoadError, Prediction, get_classifier
@@ -451,3 +451,161 @@ def test_startup_hook_marks_interrupted_jobs(db, project):
         app.dependency_overrides.clear()
     db.refresh(job)
     assert job.status == JobStatus.failed
+
+
+# Retry of a failed analysis (story #17) ----------------------------------------------------
+
+class HealedClassifier(FakeClassifier):
+    """The model works again: "boom" no longer raises."""
+
+    def classify(self, texts, ratings=None):
+        return super().classify([t.replace("boom", "good") for t in texts], ratings)
+
+
+def retry(client, auth, url, job_id, user):
+    return client.post(f"{url}/{job_id}/retry", headers=auth(user))
+
+
+def test_failed_job_is_marked_retryable(start, add, client, owner, auth, url, use_classifier):
+    add("good")
+    use_classifier(BrokenModel())
+    job = client.get(f"{url}/{start().json()['id']}", headers=auth(owner)).json()
+    assert job["status"] == "failed" and job["can_retry"] is True
+    assert client.get(url, headers=auth(owner)).json()[0]["can_retry"] is True
+
+
+def test_retry_of_a_failed_job_processes_every_review_it_missed(start, add, client, owner, auth, url, db, use_classifier):
+    ids = [add("good"), add("bad")]
+    use_classifier(BrokenModel())
+    failed = start().json()["id"]
+    use_classifier(HealedClassifier())
+    r = retry(client, auth, url, failed, owner)
+    assert r.status_code == 202
+    assert r.json()["retry_of"] == failed and r.json()["total_items"] == 2
+    job = client.get(f"{url}/{r.json()['id']}", headers=auth(owner)).json()
+    assert job["status"] == "completed" and job["processed_items"] == 2 and job["can_retry"] is False
+    assert set(sentiments(db)) == set(ids)
+    assert all(s.job_id == job["id"] for s in sentiments(db).values())
+
+
+def test_retry_only_processes_reviews_that_failed(start, add, client, owner, auth, url, db, use_classifier):
+    ok, broken = add("good one"), add("boom")
+    first = client.get(f"{url}/{start().json()['id']}", headers=auth(owner)).json()
+    assert first["status"] == "completed" and first["failed_items"] == 1 and first["can_retry"] is True
+    healed = use_classifier(HealedClassifier())
+    r = retry(client, auth, url, first["id"], owner)
+    assert r.status_code == 202 and r.json()["total_items"] == 1
+    assert healed.calls == [["good"]]  # only the review that failed was sent to the model
+    rows = sentiments(db)
+    assert set(rows) == {ok, broken}
+    assert rows[ok].job_id == first["id"] and rows[broken].job_id == r.json()["id"]
+    assert db.scalar(select(func.count()).select_from(ReviewSentiment)) == 2  # no duplicate rows
+
+
+def test_retry_of_a_reanalysis_skips_what_it_already_did(start, add, client, owner, auth, url, db, use_classifier):
+    first_ok, later = add("good"), add("boom")
+    use_classifier(HealedClassifier())
+    start()  # both reviews get a sentiment
+    use_classifier(FakeClassifier())
+    second = client.get(f"{url}/{start(reanalyze=True).json()['id']}", headers=auth(owner)).json()
+    assert second["failed_items"] == 1 and second["reanalyze"] is True
+    healed = use_classifier(HealedClassifier())
+    r = retry(client, auth, url, second["id"], owner)
+    assert r.status_code == 202 and r.json()["reanalyze"] is True and r.json()["total_items"] == 1
+    assert healed.calls == [["good"]]  # the "boom" review, not the one the re-analysis already redid
+    assert sentiments(db)[first_ok].job_id == second["id"]
+    assert sentiments(db)[later].job_id == r.json()["id"]
+
+
+def test_a_retry_that_fails_can_be_retried_again(start, add, client, owner, auth, url, db, use_classifier):
+    add("good"), add("bad")
+    use_classifier(BrokenModel())
+    first = start().json()["id"]
+    second = retry(client, auth, url, first, owner).json()["id"]
+    assert client.get(f"{url}/{second}", headers=auth(owner)).json()["status"] == "failed"
+    assert retry(client, auth, url, first, owner).status_code == 409  # superseded by its retry
+    use_classifier(HealedClassifier())
+    third = retry(client, auth, url, second, owner)
+    assert third.status_code == 202 and third.json()["total_items"] == 2
+    assert len(sentiments(db)) == 2
+
+
+def test_successful_job_cannot_be_retried(start, add, client, owner, auth, url):
+    add("good")
+    job = start().json()["id"]
+    assert client.get(f"{url}/{job}", headers=auth(owner)).json()["can_retry"] is False
+    r = retry(client, auth, url, job, owner)
+    assert r.status_code == 409 and "nothing to retry" in r.json()["detail"]
+
+
+def test_active_job_cannot_be_retried(start, add, client, owner, auth, url, db, project):
+    add("good")
+    job = AnalysisJob(project_id=project["id"], type=JobType.sentiment, status=JobStatus.running, model_name="m")
+    db.add(job)
+    db.commit()
+    r = retry(client, auth, url, job.id, owner)
+    assert r.status_code == 409 and "still running" in r.json()["detail"]
+
+
+def test_older_failed_job_cannot_be_retried_after_a_newer_run(start, add, client, owner, auth, url, use_classifier):
+    add("good")
+    use_classifier(BrokenModel())
+    old = start().json()["id"]
+    use_classifier(FakeClassifier())
+    start()
+    assert client.get(f"{url}/{old}", headers=auth(owner)).json()["can_retry"] is False
+    r = retry(client, auth, url, old, owner)
+    assert r.status_code == 409 and "newer analysis" in r.json()["detail"]
+
+
+def test_retry_with_nothing_left_gives_422(start, add, client, owner, auth, url, db, use_classifier):
+    review = add("good")
+    use_classifier(BrokenModel())
+    failed = start().json()["id"]
+    db.add(ReviewSentiment(review_id=review, predicted_label=SentimentLabel.positive, confidence=1.0,
+                           final_label=SentimentLabel.positive, is_corrected=False))
+    db.commit()
+    r = retry(client, auth, url, failed, owner)
+    assert r.status_code == 422 and "nothing to retry" in r.json()["detail"]
+    assert client.get(url, headers=auth(owner)).json()[0]["id"] == failed  # no job was left behind
+
+
+def test_interrupted_job_can_be_retried(add, client, owner, auth, url, db, project, classifier):
+    add("good")
+    db.add(AnalysisJob(project_id=project["id"], type=JobType.sentiment, status=JobStatus.running, model_name="m"))
+    db.commit()
+    analysis_service.fail_interrupted_jobs(lambda: nullcontext(db))
+    job = client.get(url, headers=auth(owner)).json()[0]
+    assert job["status"] == "failed" and job["can_retry"] is True
+    assert retry(client, auth, url, job["id"], owner).status_code == 202
+
+
+def test_who_can_retry(start, add, member, client, auth, url, owner, use_classifier):
+    add("good")
+    use_classifier(BrokenModel())
+    failed = start().json()["id"]
+    for role in ("viewer", "product_manager"):
+        assert retry(client, auth, url, failed, member(f"{role}@x.io", role)).status_code == 403
+    use_classifier(HealedClassifier())
+    assert retry(client, auth, url, failed, member("analyst@x.io", "analyst")).status_code == 202
+
+
+def test_retry_of_another_projects_job_is_404(start, add, client, owner, auth, url, db, use_classifier):
+    add("good")
+    use_classifier(BrokenModel())
+    failed = start().json()["id"]
+    other = client.post("/projects", json={"name": "Other"}, headers=auth(owner)).json()
+    assert retry(client, auth, f"/projects/{other['id']}/analyses", failed, owner).status_code == 404
+    assert retry(client, auth, url, 9999, owner).status_code == 404
+
+
+def test_retry_is_audited_and_notifies_the_user(start, add, client, owner, auth, url, db, use_classifier):
+    add("good")
+    use_classifier(BrokenModel())
+    failed = start().json()["id"]
+    use_classifier(HealedClassifier())
+    new = retry(client, auth, url, failed, owner).json()["id"]
+    entry = db.scalars(select(AuditLog).where(AuditLog.action == "analysis.retried")).one()
+    assert entry.target_id == new and entry.details["retry_of"] == failed
+    kinds = [n.type for n in db.scalars(select(Notification).where(Notification.user_id == owner.id))]
+    assert kinds.count("analysis.completed") == 1 and kinds.count("analysis.failed") == 1

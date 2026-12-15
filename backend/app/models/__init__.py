@@ -264,6 +264,7 @@ class AnalysisJob(Base):
     processed_items: Mapped[int] = mapped_column(Integer, default=0)
     failed_items: Mapped[int] = mapped_column(Integer, default=0)
     error_message: Mapped[str | None] = mapped_column(Text)
+    reanalyze: Mapped[bool] = mapped_column(Boolean, default=False)  # the run covered every review, not only new ones
     retry_of: Mapped[int | None] = mapped_column(BigId, ForeignKey("analysis_jobs.id", ondelete="SET NULL"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

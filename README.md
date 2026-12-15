@@ -2,6 +2,7 @@
 
 | Document | Content |
 |----------|---------|
+| [dashboard-and-retry.md](docs/dashboard-and-retry.md) | Sprint 3: sentiment distribution, trends over time, retry of failed analyses |
 | [setup-plan.md](docs/setup-plan.md) | Architecture, repo layout, environment, setup steps, Sprint task breakdown, DoD |
 | [auth-and-roles.md](docs/auth-and-roles.md) | Roles, permission matrix, Supabase Auth integration, API, tests, acceptance criteria |
 | [database/erd.md](docs/database/erd.md) | ER diagrams and schema decisions |
@@ -40,6 +41,7 @@ The database is Supabase Postgres. The schema lives in plain SQL migrations in `
 | `20261109000000_categories.sql` | `categories` (per-project, unique name ignoring case, optional `#rrggbb` color) |
 | `20261110000000_reviews_imports.sql` | `review_source` / `import_status` enums, `imports`, `import_errors`, `reviews` (unique `(project_id, content_hash)`) |
 | `20261209000000_analysis_sentiment.sql` | `job_status` / `job_type` / `sentiment_label` enums, `analysis_jobs` (one active job per project and type), `review_sentiments` |
+| `20261216000000_analysis_retry.sql` | `analysis_jobs.reanalyze` (a retry repeats the original run's scope), index on `retry_of` |
 
 **Local database** (Docker): `supabase start ...` (step 2) creates it; `supabase db reset` drops it, re-applies every migration and runs `supabase/seed.sql`. Run `supabase db reset` again whenever you pull new migrations or want a clean slate. Postgres is exposed on `127.0.0.1:64322` (`postgres` / `postgres`), so you can inspect it with `psql` or any SQL client:
 

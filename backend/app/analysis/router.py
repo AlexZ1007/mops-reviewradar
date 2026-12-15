@@ -43,3 +43,18 @@ def get_analysis(
     db: Session = Depends(get_db),
 ):
     return service.get_job(db, ctx, job_id)
+
+
+@router.post("/{job_id}/retry", response_model=AnalysisJobOut, status_code=status.HTTP_202_ACCEPTED)
+def retry_analysis(
+    job_id: int,
+    background: BackgroundTasks,
+    ctx: ProjectContext = Depends(require_permission("analysis.run")),
+    db: Session = Depends(get_db),
+    classifier: SentimentClassifier = Depends(get_classifier),
+    session_factory: SessionFactory = Depends(get_session_factory),
+):
+    """Story #17: runs a failed analysis again for the reviews it left without a result."""
+    job = service.retry_job(db, ctx, job_id, classifier)
+    background.add_task(service.run_sentiment_job, job.id, session_factory, classifier)
+    return job

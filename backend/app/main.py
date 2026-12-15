@@ -10,6 +10,7 @@ from app.db import get_session_factory
 
 from app.auth.router import router as auth_router
 from app.categories.router import router as categories_router
+from app.dashboard.router import router as dashboard_router
 from app.imports.router import router as imports_router
 from app.invitations.router import router as invitations_router
 from app.notifications.router import router as notifications_router
@@ -40,6 +41,7 @@ app.include_router(categories_router)
 app.include_router(reviews_router)
 app.include_router(imports_router)
 app.include_router(analysis_router)
+app.include_router(dashboard_router)
 app.include_router(invitations_router)
 app.include_router(notifications_router)
 
