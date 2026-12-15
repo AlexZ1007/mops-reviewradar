@@ -16,8 +16,11 @@ class ApiError(Exception):
         self.detail = detail
 
 
-def request(method: str, path: str, raw: bool = False, **kwargs):
-    """`raw=True` returns the response body as bytes (for file downloads) instead of parsing JSON."""
+def request(method: str, path: str, raw: bool = False, want_total: bool = False, **kwargs):
+    """`raw=True` returns the response body as bytes (for file downloads) instead of parsing JSON.
+
+    `want_total=True` returns `(json, total)`, where `total` comes from the `X-Total-Count` header (paged lists).
+    """
     token = auth.access_token()
     if token is None:
         st.switch_page("Home.py")
@@ -40,15 +43,27 @@ def request(method: str, path: str, raw: bool = False, **kwargs):
         raise ApiError(r.status_code, str(detail))
     if raw:
         return r.content
-    return r.json() if r.content else None
+    data = r.json() if r.content else None
+    if want_total:
+        return data, int(r.headers.get("X-Total-Count", len(data or [])))
+    return data
 
 
 def get(path: str):
     return request("GET", path)
 
 
+def get_page(path: str) -> tuple[list, int]:
+    """GET a paged list: the page, and how many items match in all."""
+    return request("GET", path, want_total=True)
+
+
 def post(path: str, json: dict):
     return request("POST", path, json=json)
+
+
+def put(path: str, json: dict):
+    return request("PUT", path, json=json)
 
 
 def patch(path: str, json: dict):

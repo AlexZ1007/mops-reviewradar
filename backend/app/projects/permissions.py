@@ -9,6 +9,7 @@ PERMISSIONS: dict[str, set[ProjectRole]] = {
     "categories.manage": {O},
     "reviews.write":     {O, A},
     "analysis.run":      {O, A},
+    "sentiments.correct": {O, A},
     "issues.write":      {O, PM},
     "results.export":    {O, A, PM},
     "audit.read":        {O},

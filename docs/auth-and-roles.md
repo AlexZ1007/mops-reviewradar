@@ -45,6 +45,7 @@ PERMISSIONS = {
     "categories.manage":{"owner"},
     "reviews.write":    {"owner", "analyst"},
     "analysis.run":     {"owner", "analyst"},
+    "sentiments.correct": {"owner", "analyst"},
     "issues.write":     {"owner", "product_manager"},
     "results.export":   {"owner", "analyst", "product_manager"},
     "audit.read":       {"owner"},
