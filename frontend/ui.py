@@ -98,6 +98,11 @@ h3 {{ font-size: 1.15rem !important; padding: 0 !important; }}
 .rr-badge.negative {{ background: var(--pencil-wash); color: var(--pencil); border-color: #efc9cf; }}
 .rr-badge.failed {{ background: var(--pencil-wash); color: var(--pencil); border-color: #efc9cf; }}
 .rr-badge.completed {{ background: #e6f1ea; color: #1f5a35; border-color: #cfe3d6; }}
+/* Issue status: open is the call to action, resolved is done, closed fades. */
+.rr-badge.open {{ background: var(--pencil-wash); color: var(--pencil); border-color: #efc9cf; }}
+.rr-badge.in_progress {{ background: #fff4e0; color: #7a4b00; border-color: #f0dcb4; }}
+.rr-badge.resolved {{ background: #e6f1ea; color: #1f5a35; border-color: #cfe3d6; }}
+.rr-badge.closed {{ background: var(--sheet); color: var(--graphite); }}
 
 /* Project names are the link: serif, no button chrome. */
 [class*="st-key-rr-open"] button {{ padding: 0 !important; min-height: 0 !important; justify-content: flex-start; }}
