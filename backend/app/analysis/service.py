@@ -1,4 +1,4 @@
-"""Analysis jobs (story #12) and the sentiment run (story #13).
+"""Analysis jobs (story #12), the sentiment run (story #13) and retrying a failed run (story #17).
 
 Starting a job only records it (`queued`); `run_sentiment_job` does the work in a FastAPI background
 task with its own session. Reads: any member. Starting: owners and analysts (`analysis.run`).
@@ -47,12 +47,44 @@ def _audit(db: Session, ctx: ProjectContext, action: str, job_id: int, **details
     )
 
 
-def _scope(project_id: int, reanalyze: bool):
-    """Reviews a run processes: those without a sentiment, or all of them when re-analyzing."""
+def _scope(project_id: int, reanalyze: bool, done_by: list[int] | None = None):
+    """Reviews a run processes: those without a sentiment, or all of them when re-analyzing.
+
+    `done_by` (for a retry) lists the jobs of the run being retried: a re-analysis then skips the reviews
+    those jobs already classified, so a retry never does the same review twice.
+    """
     stmt = select(Review).where(Review.project_id == project_id)
     if not reanalyze:
         stmt = stmt.where(~select(ReviewSentiment.review_id).where(ReviewSentiment.review_id == Review.id).exists())
+    elif done_by:
+        stmt = stmt.where(
+            ~select(ReviewSentiment.review_id)
+            .where(ReviewSentiment.review_id == Review.id, ReviewSentiment.job_id.in_(done_by))
+            .exists()
+        )
     return stmt
+
+
+def _lineage(db: Session, job: AnalysisJob) -> list[AnalysisJob]:
+    """The job, the job it retried, that one's original... oldest last."""
+    chain = [job]
+    while chain[-1].retry_of is not None and len(chain) < 1000:
+        parent = db.get(AnalysisJob, chain[-1].retry_of)
+        if parent is None:
+            break
+        chain.append(parent)
+    return chain
+
+
+def _job_scope(db: Session, job: AnalysisJob):
+    """What a job processes. A retry covers what its original run left undone."""
+    if job.retry_of is None:
+        return _scope(job.project_id, job.reanalyze)
+    return _scope(job.project_id, job.reanalyze, [j.id for j in _lineage(db, job)[1:]])
+
+
+def _count(db: Session, stmt) -> int:
+    return db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
 
 
 def start_job(db: Session, ctx: ProjectContext, data: AnalysisStart, classifier: SentimentClassifier) -> AnalysisJob:
@@ -65,7 +97,7 @@ def start_job(db: Session, ctx: ProjectContext, data: AnalysisStart, classifier:
     )
     if active is not None:
         raise HTTPException(status.HTTP_409_CONFLICT, "An analysis is already running for this project")
-    total = db.scalar(select(func.count()).select_from(_scope(ctx.project.id, data.reanalyze).subquery())) or 0
+    total = _count(db, _scope(ctx.project.id, data.reanalyze))
     if total == 0:
         raise HTTPException(422, "No reviews to analyze")
 
@@ -76,6 +108,7 @@ def start_job(db: Session, ctx: ProjectContext, data: AnalysisStart, classifier:
         status=JobStatus.queued,
         model_name=classifier.model_name,
         total_items=total,
+        reanalyze=data.reanalyze,
     )
     db.add(job)
     try:
@@ -89,17 +122,97 @@ def start_job(db: Session, ctx: ProjectContext, data: AnalysisStart, classifier:
     return job
 
 
+def _latest_ids(db: Session, project_id: int) -> dict[JobType, int]:
+    """The newest job of each type in the project."""
+    rows = db.execute(
+        select(AnalysisJob.type, func.max(AnalysisJob.id)).where(AnalysisJob.project_id == project_id).group_by(AnalysisJob.type)
+    )
+    return {t: i for t, i in rows}
+
+
+def _retry_problem(job: AnalysisJob, latest: dict[JobType, int]) -> str | None:
+    """Why the job cannot be retried, or None if it can (story #17).
+
+    A run needs a retry when it failed, or when it completed but some reviews could not be classified.
+    Only the newest run of its type can be retried: a newer run (or an earlier retry) already took over,
+    and retrying the same run twice could classify the same reviews twice.
+    """
+    if job.status in ACTIVE:
+        return "This analysis is still running"
+    if job.status == JobStatus.completed and job.failed_items == 0:
+        return "This analysis finished without errors; there is nothing to retry"
+    if latest.get(job.type) != job.id:
+        return "A newer analysis has already run; retry that one instead"
+    return None
+
+
+def _mark_retryable(db: Session, jobs: list[AnalysisJob]) -> list[AnalysisJob]:
+    if jobs:
+        latest = _latest_ids(db, jobs[0].project_id)
+        for job in jobs:
+            job.can_retry = _retry_problem(job, latest) is None  # read by AnalysisJobOut, not stored
+    return jobs
+
+
 def list_jobs(db: Session, ctx: ProjectContext, limit: int = 20, offset: int = 0) -> list[AnalysisJob]:
     stmt = select(AnalysisJob).where(AnalysisJob.project_id == ctx.project.id)
-    return list(db.scalars(stmt.order_by(AnalysisJob.id.desc()).limit(limit).offset(offset)))
+    return _mark_retryable(db, list(db.scalars(stmt.order_by(AnalysisJob.id.desc()).limit(limit).offset(offset))))
 
 
-def get_job(db: Session, ctx: ProjectContext, job_id: int) -> AnalysisJob:
+def _find_job(db: Session, ctx: ProjectContext, job_id: int) -> AnalysisJob:
     job = db.get(AnalysisJob, job_id)
     # A job of another project is reported as missing, never as forbidden.
     if job is None or job.project_id != ctx.project.id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Analysis not found")
     return job
+
+
+def get_job(db: Session, ctx: ProjectContext, job_id: int) -> AnalysisJob:
+    return _mark_retryable(db, [_find_job(db, ctx, job_id)])[0]
+
+
+def retry_job(db: Session, ctx: ProjectContext, job_id: int, classifier: SentimentClassifier) -> AnalysisJob:
+    """Story #17: a new job (`retry_of` = the failed one) for the reviews the failed run left without a result.
+
+    Reviews the failed run did classify are not processed again, and a review never gets a second
+    sentiment row (`review_sentiments.review_id` is the primary key; the run updates an existing row).
+    """
+    job = _find_job(db, ctx, job_id)
+    if problem := _retry_problem(job, _latest_ids(db, ctx.project.id)):
+        raise HTTPException(status.HTTP_409_CONFLICT, problem)
+    if job.type != JobType.sentiment:  # pragma: no cover - only sentiment jobs can be started so far
+        raise HTTPException(422, f"Analysis type '{job.type.value}' is not supported yet")
+    active = db.scalar(
+        select(AnalysisJob.id).where(
+            AnalysisJob.project_id == ctx.project.id, AnalysisJob.type == job.type, AnalysisJob.status.in_(ACTIVE)
+        )
+    )
+    if active is not None:  # pragma: no cover - an active job is always the newest, caught above
+        raise HTTPException(status.HTTP_409_CONFLICT, "An analysis is already running for this project")
+
+    retry = AnalysisJob(
+        project_id=ctx.project.id,
+        started_by=ctx.user.id,
+        type=job.type,
+        status=JobStatus.queued,
+        model_name=classifier.model_name,
+        reanalyze=job.reanalyze,
+        retry_of=job.id,
+    )
+    db.add(retry)
+    db.flush()
+    retry.total_items = _count(db, _job_scope(db, retry))
+    if retry.total_items == 0:
+        db.rollback()
+        raise HTTPException(422, "Every review of this analysis has a result now; there is nothing to retry")
+    try:
+        _audit(db, ctx, "analysis.retried", retry.id, retry_of=job.id, total_items=retry.total_items)
+        db.commit()
+    except IntegrityError:  # pragma: no cover - lost a race against ux_analysis_jobs_active
+        db.rollback()
+        raise HTTPException(status.HTTP_409_CONFLICT, "An analysis is already running for this project")
+    db.refresh(retry)
+    return _mark_retryable(db, [retry])[0]
 
 
 # Running a job ---------------------------------------------------------------------------
@@ -215,7 +328,9 @@ def _run(db: Session, job_id: int, classifier: SentimentClassifier, reanalyze: b
     job.started_at = _now()
     db.commit()
 
-    ids = list(db.scalars(_scope(job.project_id, reanalyze).with_only_columns(Review.id).order_by(Review.id)))
+    if reanalyze and not job.reanalyze:  # callers that predate the stored flag
+        job.reanalyze = True
+    ids = list(db.scalars(_job_scope(db, job).with_only_columns(Review.id).order_by(Review.id)))
     job.total_items = len(ids)
     for start in range(0, len(ids), BATCH_SIZE):
         chunk = ids[start : start + BATCH_SIZE]

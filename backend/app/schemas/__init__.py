@@ -1,5 +1,5 @@
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -287,7 +287,48 @@ class AnalysisJobOut(BaseModel):
     processed_items: int
     failed_items: int
     error_message: str | None
+    reanalyze: bool = False
     retry_of: int | None
+    can_retry: bool = False  # filled in by the API: this job can be retried now (story #17)
     created_at: datetime
     started_at: datetime | None
     finished_at: datetime | None
+
+
+# Dashboard (stories #18 and #19) -----------------------------------------------------------
+
+class SentimentCounts(BaseModel):
+    positive: int
+    neutral: int
+    negative: int
+
+
+class SentimentShares(BaseModel):
+    positive: float
+    neutral: float
+    negative: float
+
+
+class SentimentDistributionOut(BaseModel):
+    total: int  # reviews matching the filters
+    analyzed: int  # ...that have a sentiment
+    unanalyzed: int
+    counts: SentimentCounts
+    percentages: SentimentShares  # of the analyzed reviews, 0-100, one decimal
+    average_rating: float | None
+
+
+class TrendBucket(BaseModel):
+    start: date  # first day of the period (weeks start on Monday)
+    total: int
+    analyzed: int
+    unanalyzed: int
+    counts: SentimentCounts
+    average_rating: float | None  # None when no review in the period has a rating
+
+
+class TrendsOut(BaseModel):
+    period: str  # "day" or "week"
+    date_from: date | None
+    date_to: date | None
+    buckets: list[TrendBucket]

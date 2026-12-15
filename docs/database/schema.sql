@@ -234,6 +234,7 @@ CREATE TABLE analysis_jobs (
     processed_items INT         NOT NULL DEFAULT 0,
     failed_items    INT         NOT NULL DEFAULT 0,
     error_message   TEXT,
+    reanalyze       BOOLEAN     NOT NULL DEFAULT FALSE,
     retry_of        BIGINT      REFERENCES analysis_jobs(id) ON DELETE SET NULL,
     created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
     started_at      TIMESTAMPTZ,

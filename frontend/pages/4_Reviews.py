@@ -86,6 +86,17 @@ def start_analysis(reanalyze: bool) -> None:
         st.session_state.analysis_error = None
 
 
+def retry_analysis(job_id: int) -> None:
+    """Story #17: run a failed analysis again for the reviews it left without a label."""
+    try:
+        api_client.post(f"/projects/{project_id}/analyses/{job_id}/retry", {})
+    except api_client.ApiError as e:
+        st.session_state.analysis_error = e.detail  # e.g. a newer analysis already ran
+    else:
+        st.session_state.analysis_error = None
+        st.session_state.flash = "Retrying the analysis"
+
+
 def analysis_panel() -> None:
     """Latest job with progress; while it runs this block refreshes itself every 2 seconds."""
     try:
@@ -113,6 +124,12 @@ def analysis_panel() -> None:
             st.progress(min(latest["processed_items"] / total, 1.0), text=f"{latest['processed_items']} of {latest['total_items']}")
         if latest["status"] == "failed" and latest["error_message"]:
             st.error(latest["error_message"])
+    if can_analyze and latest is not None and latest.get("can_retry"):
+        missed = "it could not finish" if latest["status"] == "failed" else f"{latest['failed_items']} reviews could not be classified"
+        st.caption(f"The last run left reviews without a label ({missed}). Retrying only processes those.")
+        if st.button("Retry failed analysis", icon=":material/replay:", key="retry_latest"):
+            retry_analysis(latest["id"])
+            st.rerun()
     if can_analyze:
         again = st.checkbox("Re-analyze all reviews", key="reanalyze", disabled=active,
                             help="Also classify reviews that already have a label. Corrected labels are kept.")
@@ -315,11 +332,18 @@ with tabs["Analyses"]:
                 "<div class='rr-sub'>The last 10 runs are listed here.</div></div>")
     for j in jobs:
         with st.container(key=f"rr-row-j-{j['id']}"):
-            st.html(
-                f"<div class='rr-line'>{ui.badge(JOB_LABELS[j['status']], j['status'])} <b>Sentiment</b></div>"
-                f"<div class='rr-sub'>{job_summary(j)}</div>"
+            info, act = st.columns([5, 1.4], vertical_alignment="center")
+            info.html(
+                f"<div class='rr-line'>{ui.badge(JOB_LABELS[j['status']], j['status'])} <b>Sentiment</b>"
+                + (f" <span class='rr-muted'>· retry of #{j['retry_of']}</span>" if j.get("retry_of") else "")
+                + f"</div><div class='rr-sub'>{job_summary(j)}</div>"
                 + (f"<div class='rr-sub' style='color:var(--pencil)'>{escape(j['error_message'])}</div>" if j["error_message"] else "")
             )
+            if can_analyze and j.get("can_retry"):
+                with act, st.container(horizontal=True, horizontal_alignment="right"):
+                    if st.button("Retry", key=f"retry_{j['id']}", type="tertiary", icon=":material/replay:"):
+                        retry_analysis(j["id"])
+                        st.rerun()
 
 with tabs["History"]:
     if not imports:
