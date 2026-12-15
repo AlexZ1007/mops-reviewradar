@@ -52,6 +52,8 @@ def describe(n: dict) -> str:
             return f"Sentiment analysis finished in {project} · {p.get('processed_items', 0)} reviews, {p.get('failed_items', 0)} failed"
         case "analysis.failed":
             return f"Sentiment analysis failed in {project} · {escape(p.get('error_message') or 'unknown error')}"
+        case "issue.assigned":
+            return f"{who} assigned you the issue <b>{escape(p.get('issue_title', ''))}</b> in {project}"
     return f"{escape(n['type'])} · {project}"
 
 

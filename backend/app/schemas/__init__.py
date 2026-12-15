@@ -3,7 +3,7 @@ from datetime import date, datetime
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from app.models import ImportStatus, InvitationStatus, JobStatus, JobType, ProjectRole, ReviewSentiment, ReviewSource, SentimentLabel
+from app.models import ImportStatus, InvitationStatus, IssueStatus, JobStatus, JobType, ProjectRole, ReviewSentiment, ReviewSource, SentimentLabel
 
 
 class ProfileOut(BaseModel):
@@ -332,3 +332,74 @@ class TrendsOut(BaseModel):
     date_from: date | None
     date_to: date | None
     buckets: list[TrendBucket]
+
+
+# Issues (stories #21 and #22) ----------------------------------------------------------------
+
+MAX_ISSUE_REVIEWS = 500
+
+
+def _strip_title(value: str) -> str:
+    value = " ".join(value.split())
+    if not value:
+        raise ValueError("Title cannot be empty")
+    return value
+
+
+def _strip_description(value: str | None) -> str | None:
+    return (value or "").strip() or None
+
+
+class IssueCreate(BaseModel):
+    title: str = Field(max_length=200)
+    description: str | None = Field(default=None, max_length=5000)
+    review_ids: list[int] = Field(min_length=1, max_length=MAX_ISSUE_REVIEWS)  # the feedback it comes from
+    assignee_id: uuid.UUID | None = None
+
+    _title = field_validator("title")(_strip_title)
+    _description = field_validator("description")(_strip_description)
+
+    @field_validator("review_ids")
+    @classmethod
+    def _unique(cls, value: list[int]) -> list[int]:
+        return list(dict.fromkeys(value))  # keeps the order, drops repeats
+
+
+class IssueUpdate(BaseModel):
+    """Only the fields that are sent change; `assignee_id: null` unassigns."""
+
+    title: str | None = Field(default=None, max_length=200)
+    description: str | None = Field(default=None, max_length=5000)
+    status: IssueStatus | None = None
+    assignee_id: uuid.UUID | None = None
+
+    @field_validator("title")
+    @classmethod
+    def _title(cls, value: str | None) -> str | None:
+        return None if value is None else _strip_title(value)
+
+    _description = field_validator("description")(_strip_description)
+
+
+class IssuePerson(BaseModel):
+    id: uuid.UUID
+    name: str
+    email: str
+
+
+class IssueOut(BaseModel):
+    id: int
+    project_id: int
+    title: str
+    description: str | None
+    status: IssueStatus
+    assignee: IssuePerson | None
+    created_by: IssuePerson | None
+    review_count: int
+    created_at: datetime
+    updated_at: datetime
+
+
+class IssueDetailOut(IssueOut):
+    reviews: list[ReviewOut]
+    allowed_statuses: list[IssueStatus]  # where the status can go from here
